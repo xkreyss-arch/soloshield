@@ -1,0 +1,19 @@
+title: SoloShield
+eyebrow: SoloHost App
+description: A 100% local safety checker for Pi Pioneers. No account, no API key, and nothing you paste ever leaves your computer.
+footer_hint: SoloShield never asks for your passphrase. If any app or message does, it is a scam.
+output_file: .env
+after_save: >
+  Saved. Open SoloShield from the App tab and paste a suspicious link,
+  message, or SoloHost package to check it locally.
+fields:
+  - name: SOLOSHIELD_SENSITIVITY
+    label: Warning sensitivity
+    type: select
+    default: standard
+    help: Strict warns earlier on borderline links and messages. Standard only warns on clearer red flags.
+    options:
+      - value: standard
+        label: Standard (recommended)
+      - value: strict
+        label: Strict (warn earlier)
