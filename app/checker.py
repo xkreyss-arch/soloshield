@@ -3,13 +3,22 @@
 Pure functions, standard library only, no network calls, no storage.
 Input text is analysed in memory and never logged or returned verbatim
 (secret-looking values are always redacted in findings).
+
+Design rule (P0 fix, 25 Dec 2026): fail closed. "SAFE" is reserved for
+verified official Pi domains with no other red flags. Anything SoloShield
+cannot verify is UNKNOWN / NO RED FLAGS FOUND at best, and any compose
+construct it cannot fully expand is scored as risk, never "clean".
 """
 
 from __future__ import annotations
 
 import ipaddress
 import re
-from urllib.parse import urlparse
+import unicodedata
+from urllib.parse import parse_qs, unquote, urlparse
+
+RULES_VERSION = "2026.12.25-1"
+RULES_DATE = "25 December 2026"
 
 # --------------------------------------------------------------------------
 # Shared helpers
@@ -20,14 +29,57 @@ OFFICIAL_DOMAINS = ("minepi.com", "pinet.com")
 SHORTENER_DOMAINS = {
     "bit.ly", "t.co", "tinyurl.com", "goo.gl", "rb.gy", "cutt.ly",
     "is.gd", "ow.ly", "buff.ly", "shorturl.at", "rebrand.ly", "bl.ink",
-    "s.id", "lynk.id",
+    "s.id", "lynk.id", "sho.rt", "short.io", "tiny.cc", "v.gd", "qr.ae",
+    "t.ly", "surl.li", "clck.ru", "gg.gg", "yourls.org",
 }
+
+# Anyone can publish a page under these in minutes, so a Pi-looking page
+# hosted here proves nothing about who runs it.
+FREE_HOSTING_SUFFIXES = (
+    ".github.io", ".vercel.app", ".netlify.app", ".pages.dev",
+    ".web.app", ".firebaseapp.com", ".glitch.me", ".repl.co",
+    ".replit.dev", ".herokuapp.com", ".blogspot.com", ".wordpress.com",
+    ".wixsite.com", ".framer.website", ".notion.site", ".carrd.co",
+    ".weebly.com", ".tumblr.com", ".surge.sh", ".onrender.com",
+    ".railway.app", ".fly.dev", ".deno.dev", ".workers.dev",
+)
 
 KNOWN_REGISTRIES = {
     "docker.io", "index.docker.io", "ghcr.io", "quay.io", "gcr.io",
     "registry.gitlab.com", "public.ecr.aws", "mcr.microsoft.com",
     "registry.k8s.io", "docker.elastic.co",
 }
+
+# The only publisher SoloShield can vouch for is its own image. A pinned
+# tag or digest proves the image cannot change; it says nothing about
+# whether the publisher is trustworthy.
+VERIFIED_IMAGE_PREFIXES = ("ghcr.io/xkreyss-arch/soloshield",)
+
+_ZERO_WIDTH = dict.fromkeys(
+    [0x200B, 0x200C, 0x200D, 0xFEFF, 0x00AD, 0x2060, 0x180E], None)
+
+# Cyrillic/Greek lookalikes commonly used to disguise Latin words.
+_HOMOGLYPHS = {
+    "а": "a", "е": "e", "о": "o", "р": "p", "с": "c", "х": "x",
+    "у": "y", "к": "k", "м": "m", "н": "h", "т": "t", "в": "b",
+    "і": "i", "ј": "j", "ѕ": "s", "һ": "h", "ԁ": "d", "ɡ": "g",
+    "ο": "o", "α": "a", "е": "e", "ρ": "p", "τ": "t", "ν": "v",
+}
+
+
+def _normalise(text: str) -> str:
+    """NFKC + strip zero-width + fold homoglyphs, for pattern matching."""
+    text = unicodedata.normalize("NFKC", text or "")
+    text = text.translate(_ZERO_WIDTH)
+    text = "".join(_HOMOGLYPHS.get(ch, ch) for ch in text)
+    return text
+
+
+def _despace(text: str) -> str:
+    """Join runs of spaced-out single letters: 'p a s s' -> 'pass'."""
+    return re.sub(
+        r"\b(?:[a-z] ){3,}[a-z]\b",
+        lambda m: m.group(0).replace(" ", ""), text)
 
 
 def _finding(severity: str, title: str, detail: str, points: int) -> dict:
@@ -64,6 +116,57 @@ def _registrable(host: str) -> str:
     return ".".join(parts[-2:]) if len(parts) >= 2 else host
 
 
+def _rules() -> dict:
+    return {"rules_version": RULES_VERSION, "rules_date": RULES_DATE}
+
+
+# --------------------------------------------------------------------------
+# Seed-phrase detection (shared by both checkers)
+# --------------------------------------------------------------------------
+
+_SEED_LABEL_RE = re.compile(
+    r"(seed( phrase)?|pass ?phrase|recovery (phrase|words)|mnemonic|"
+    r"frasa (sandi|pemulihan)|kata pemulihan|frase semilla|"
+    r"palabras (secretas|de recuperaci[oó]n))\s*[:\-]?\s*(?P<rest>.*)$",
+    re.IGNORECASE | re.DOTALL)
+
+
+def _word_tokens(text: str) -> list[str]:
+    return re.findall(r"[a-z]{3,8}", _normalise(text).lower())
+
+
+def _seed_phrase_like(text: str) -> bool:
+    """True for 12/24-word seed shapes: bare, labelled, numbered, CSV."""
+    normalised = _normalise(text).strip()
+    if not normalised:
+        return False
+
+    # Numbered list: "1. apple 2. banana ..." with 12 or 24 entries.
+    numbered = re.findall(r"(?:^|\s)(\d{1,2})[.)]\s*([a-z]{3,8})\b",
+                          normalised.lower())
+    if len(numbered) in (12, 24):
+        numbers = [int(n) for n, _ in numbered]
+        if numbers == list(range(1, len(numbered) + 1)):
+            return True
+
+    # Labelled: "seed: word word word ..." (>=12 short words after label)
+    label = _SEED_LABEL_RE.search(normalised)
+    if label:
+        rest = label.group("rest") or ""
+        words = _word_tokens(rest)
+        # Stop at the first sentence-like break is unnecessary: a label
+        # followed by 12+ short words is treated as a seed, fail closed.
+        if len(words) >= 12:
+            return True
+
+    # Bare / comma-separated: the whole input is 12 or 24 short words.
+    stripped = re.sub(r"[^a-z\s]", " ", normalised.lower()).split()
+    if len(stripped) in (12, 24) and all(
+            3 <= len(w) <= 8 and w.isalpha() for w in stripped):
+        return True
+    return False
+
+
 # --------------------------------------------------------------------------
 # 1. Link / message checker
 # --------------------------------------------------------------------------
@@ -72,56 +175,76 @@ _URL_RE = re.compile(
     r"(?:https?://|www\.)[^\s<>\"'\)\]]+", re.IGNORECASE)
 _BARE_DOMAIN_RE = re.compile(
     r"\b(?:[a-z0-9-]+\.)+(?:com|net|org|io|xyz|top|site|online|click|"
-    r"link|app|dev|info|live|vip|pro|fun|cc|me|co|id)\b(?:/[^\s<>\"'\)\]]*)?",
+    r"link|app|dev|info|live|vip|pro|fun|cc|me|co|id|rt|ly|gd|gl|at|"
+    r"sh|page|website|host|space|store|club|buzz|monster)\b"
+    r"(?:/[^\s<>\"'\)\]]*)?",
     re.IGNORECASE)
 
-# (pattern, severity, title, detail, points)
+# (pattern, severity, title, detail, points) — matched on normalised text
 _TEXT_RULES = [
-    (r"\b(passphrase|seed phrase|recovery phrase|mnemonic|frasa sandi|"
-     r"kata pemulihan|frasa pemulihan|24 kata|12 kata)\b",
+    (r"\b(pass ?phrase|seed phrase|recovery phrase|mnemonic|frasa sandi|"
+     r"kata pemulihan|frasa pemulihan|frase semilla|"
+     r"palabras secretas|24 kata|12 kata|24 palabras|12 palabras)\b",
      "critical", "Asks about your passphrase",
      "No real Pi service ever needs your 24-word passphrase. Anyone asking "
      "for it wants your wallet. Never type it anywhere except the official "
      "Pi Wallet unlock screen you opened yourself.", 60),
+    (r"\b(send|share|give|tell|enter|type|submit|kirim|berikan|"
+     r"sebutkan|masukkan|env[ií]a|comparte)\b.{0,50}"
+     r"\b(secret words|recovery words|seed words|wallet words|"
+     r"kata rahasia|24 (secret )?words|12 (secret )?words|"
+     r"the words (for|to) your wallet)\b|"
+     r"\b(secret words|recovery words|seed words|kata rahasia)\b"
+     r".{0,50}\b(send|share|give|tell|kirim|berikan)\b",
+     "critical", "Asks for your secret recovery words",
+     "However it is phrased — 'secret words', 'recovery words', 'the 24 "
+     "words' — that is your passphrase. Sharing it hands over your wallet.",
+     60),
     (r"\b(otp|one[- ]time (code|password)|kode verifikasi|kode otp|"
-     r"verification code)\b.{0,40}\b(send|share|give|kirim|berikan|"
-     r"sebutkan|balas)\b|\b(send|share|give|kirim|berikan)\b.{0,40}"
+     r"verification code|c[oó]digo de verificaci[oó]n)\b.{0,40}"
+     r"\b(send|share|give|kirim|berikan|sebutkan|balas|env[ií]a)\b|"
+     r"\b(send|share|give|kirim|berikan)\b.{0,40}"
      r"\b(otp|kode verifikasi|verification code)\b",
      "critical", "Asks you to share a verification code",
      "Verification codes are only for you. Sharing one lets a stranger "
      "take over your account.", 55),
-    (r"\b(password|kata sandi)\b.{0,30}\b(send|share|give|enter here|"
-     r"kirim|berikan|masukkan di sini)\b",
+    (r"\b(password|kata sandi|contrase[nñ]a)\b.{0,30}"
+     r"\b(send|share|give|enter here|kirim|berikan|masukkan di sini)\b",
      "high", "Asks for your password",
      "Support teams never ask for your password in chat or on a form like "
      "this.", 40),
     (r"\b(deposit|activation fee|unlock fee|claim fee|gas fee|"
-     r"biaya (klaim|aktivasi|admin|penarikan)|bayar (dulu|fee|biaya)|"
-     r"transfer (dulu|sebesar)|kirim (pi|usdt) (dulu|untuk))\b",
+     r"biaya (klaim|aktivasi|admin|penarikan|pencairan)|"
+     r"bayar (dulu|fee|biaya)|transfer (dulu|sebesar)|"
+     r"kirim (pi|usdt) (dulu|untuk)|qris\b.{0,40}"
+     r"(biaya|fee|pencairan|cair|bayar|transfer)|"
+     r"(biaya|fee) pencairan)\b",
      "high", "Asks for a payment to claim or unlock",
-     "Real rewards never require an upfront deposit or fee. This is the "
-     "classic advance-fee scam pattern.", 45),
+     "Real rewards never require an upfront deposit, QRIS payment, or "
+     "'disbursement fee'. This is the classic advance-fee scam pattern.",
+     45),
     (r"\b(guaranteed|100%\s*(profit|aman|untung)|pasti (untung|cuan|cair)|"
      r"dijamin (untung|cair)|double your|gandakan|2x lipat|"
-     r"profit pasti|tanpa risiko)\b",
+     r"profit pasti|tanpa risiko|ganancia garantizada)\b",
      "high", "Promises guaranteed profit",
      "Nobody can guarantee profit or double your Pi. Guaranteed returns "
      "are a hallmark of fraud.", 35),
     (r"\b(pi core team|core team|admin (resmi|pi)|official (admin|support)|"
-     r"tim resmi|dukungan resmi)\b",
+     r"tim resmi|dukungan resmi|equipo oficial)\b",
      "medium", "Claims to be Pi Core Team or official support",
      "Scammers routinely impersonate the Pi Core Team. Real announcements "
      "live on minepi.com and the official Pi app, not in a random message.",
      20),
     (r"\b(urgent|immediately|act now|last chance|limited time|"
      r"segera|secepatnya|kesempatan terakhir|terbatas|"
-     r"dalam 24 jam|24 hours|hari ini juga)\b",
+     r"dalam 24 jam|24 hours|hari ini juga|urgente)\b",
      "medium", "Creates time pressure",
      "Urgency is used to stop you checking. A real deadline survives the "
      "two minutes it takes to verify on minepi.com.", 15),
     (r"\b(account (will be )?(suspended|blocked|locked|closed)|"
      r"akun (anda )?(akan )?(diblokir|ditutup|dibekukan|dinonaktifkan)|"
-     r"verify now or|verifikasi sekarang atau)\b",
+     r"verify now or|verifikasi sekarang atau|"
+     r"cuenta (ser[aá] )?(bloqueada|suspendida))\b",
      "high", "Threatens to block your account",
      "Threats of instant account closure are a pressure tactic. Check your "
      "account status inside the official Pi app instead.", 30),
@@ -138,18 +261,24 @@ _TEXT_RULES = [
 ]
 
 
-def _seed_phrase_like(text: str) -> bool:
-    """12/24 short lowercase words in a row looks like a seed phrase."""
-    words = re.findall(r"[a-z]{3,8}", text.lower())
-    if len(words) not in (12, 24):
-        return False
-    stripped = re.sub(r"[^a-z\s]", "", text.lower()).split()
-    return len(stripped) == len(words)
+def _numeric_ip_host(host: str) -> bool:
+    """Decimal/octal/hex IP forms browsers accept: 3232235521, 0x7f000001,
+    0177.0.0.1, 0x7f.1 ..."""
+    if re.fullmatch(r"\d{6,10}", host):
+        return int(host) <= 0xFFFFFFFF
+    if re.fullmatch(r"0x[0-9a-f]{6,8}", host):
+        return True
+    parts = host.split(".")
+    if 1 < len(parts) <= 4 and all(
+            re.fullmatch(r"(0x[0-9a-f]+|\d+)", p) for p in parts):
+        return any(p.startswith("0x") or
+                   (len(p) > 1 and p.startswith("0")) for p in parts)
+    return False
 
 
 def _check_host(host: str, scheme: str, raw_url: str) -> list[dict]:
     findings: list[dict] = []
-    host = host.lower().rstrip(".")
+    host = _normalise(host).lower().rstrip(".")
 
     if _is_official_host(host):
         findings.append(_finding(
@@ -158,16 +287,20 @@ def _check_host(host: str, scheme: str, raw_url: str) -> list[dict]:
             "(minepi.com / pinet.com).", 0))
         return findings
 
-    # IP address host
-    try:
-        ipaddress.ip_address(host)
+    # IP address host (plain, decimal, octal, hex)
+    is_ip = _numeric_ip_host(host)
+    if not is_ip:
+        try:
+            ipaddress.ip_address(host)
+            is_ip = True
+        except ValueError:
+            pass
+    if is_ip:
         findings.append(_finding(
             "high", "Link points to a raw IP address",
-            f"{host} is an IP address, not a named website. Legitimate Pi "
-            "pages never use raw IPs.", 35))
+            f"{host} is an IP address in disguise, not a named website. "
+            "Legitimate Pi pages never use raw IPs.", 35))
         return findings
-    except ValueError:
-        pass
 
     if "xn--" in host:
         findings.append(_finding(
@@ -189,7 +322,6 @@ def _check_host(host: str, scheme: str, raw_url: str) -> list[dict]:
             lookalike = True
     if any(token in normalised for token in brand_tokens):
         lookalike = True
-    # official domain hidden as a subdomain of another domain
     if any(host.startswith(d + ".") or ("." + d + ".") in host
            for d in OFFICIAL_DOMAINS):
         findings.append(_finding(
@@ -197,7 +329,7 @@ def _check_host(host: str, scheme: str, raw_url: str) -> list[dict]:
             f"{host} only pretends to be Pi: the real domain is "
             f"{registrable}, and the Pi name is just a subdomain label "
             "the owner controls.", 55))
-        lookalike = False  # already reported, strongest form
+        lookalike = False
     elif lookalike:
         findings.append(_finding(
             "critical", f"Lookalike Pi domain: {host}",
@@ -219,6 +351,39 @@ def _check_host(host: str, scheme: str, raw_url: str) -> list[dict]:
             "medium", "Shortened link hides the destination",
             f"{registrable} redirects elsewhere, so you cannot see where "
             "you will land. Ask for the full official link instead.", 20))
+    elif re.fullmatch(r"[a-z0-9-]{1,4}\.[a-z]{2}", registrable) and \
+            re.search(r"/[A-Za-z0-9_-]{4,}$", raw_url.split("?")[0]):
+        # Unknown shortener shape: tiny domain + opaque token path.
+        findings.append(_finding(
+            "medium", "Possible unknown link shortener",
+            f"{registrable} is not a domain SoloShield recognises and the "
+            "link hides its destination behind a short code. Treat the "
+            "real destination as unknown.", 20))
+
+    if any(host.endswith(suffix) for suffix in FREE_HOSTING_SUFFIXES):
+        findings.append(_finding(
+            "medium", "Free-hosting page — publisher unverified",
+            f"{host} sits on free hosting anyone can publish to in "
+            "minutes. The page looking official proves nothing about who "
+            "runs it.", 20))
+
+    # Open-redirect parameters pointing at another site.
+    parsed = urlparse(raw_url if "://" in raw_url else "https://" + raw_url)
+    for key, values in parse_qs(parsed.query).items():
+        if key.lower() in ("url", "redirect", "next", "return", "to",
+                           "u", "target", "dest", "destination", "r"):
+            for value in values:
+                target = unquote(value)
+                if re.match(r"https?://", target):
+                    target_host = (urlparse(target).hostname or "").lower()
+                    if target_host and target_host != host and \
+                            not _is_official_host(target_host):
+                        findings.append(_finding(
+                            "high", "Open-redirect link",
+                            "This link bounces you to "
+                            f"{target_host} through a redirect parameter, "
+                            "hiding the real destination behind a "
+                            "respectable-looking address.", 30))
 
     if scheme == "http" and (pi_word or lookalike):
         findings.append(_finding(
@@ -232,30 +397,40 @@ def _check_host(host: str, scheme: str, raw_url: str) -> list[dict]:
             "Everything before '@' in a link is ignored by the browser; "
             "the real destination is what follows it.", 50))
 
-    if host.count(".") >= 4 and not _is_official_host(host):
+    if host.count(".") >= 4:
         findings.append(_finding(
             "low", "Unusually many subdomains",
             f"{host} stacks many subdomain labels, a common trick to push "
             "the real domain out of sight on a phone screen.", 10))
 
+    if not findings:
+        findings.append(_finding(
+            "low", f"Not an official Pi domain: {host}",
+            "SoloShield found no known scam pattern in this domain, but "
+            "it is not minepi.com or pinet.com, so who runs it is "
+            "unverified. No red flags is not the same as safe.", 5))
+
     return findings
 
 
 def check_link_or_message(text: str, sensitivity: str = "standard") -> dict:
-    """Return verdict SAFE / CAUTION / DANGEROUS with reasons + next steps."""
-    text = (text or "").strip()
-    if not text:
+    """Verdict SAFE (official only) / UNKNOWN / CAUTION / DANGEROUS."""
+    raw_text = (text or "").strip()
+    if not raw_text:
         return {
-            "verdict": "CAUTION", "score": 0, "findings": [_finding(
+            "verdict": "UNKNOWN",
+            "verdict_label": "UNKNOWN",
+            "score": 0, "findings": [_finding(
                 "medium", "Nothing to check yet",
                 "Paste a link or a message and SoloShield will check it "
                 "locally.", 0)],
             "next_steps": ["Paste the suspicious link or message above."],
-            "seed_warning": False,
+            "seed_warning": False, **_rules(),
         }
 
+    text = _normalise(raw_text)
     findings: list[dict] = []
-    seed_warning = _seed_phrase_like(text)
+    seed_warning = _seed_phrase_like(raw_text)
     if seed_warning:
         findings.append(_finding(
             "critical", "This looks like a seed phrase — stop",
@@ -269,6 +444,7 @@ def check_link_or_message(text: str, sensitivity: str = "standard") -> dict:
         urls = [m.group(0) for m in _BARE_DOMAIN_RE.finditer(text)]
     hosts_checked: set[str] = set()
     official_seen = False
+    non_official_seen = False
     for raw in urls[:10]:
         candidate = raw if "://" in raw else "https://" + raw
         parsed = urlparse(candidate)
@@ -278,9 +454,13 @@ def check_link_or_message(text: str, sensitivity: str = "standard") -> dict:
         hosts_checked.add(host)
         if _is_official_host(host):
             official_seen = True
+        else:
+            non_official_seen = True
         findings.extend(_check_host(host, parsed.scheme, raw))
 
-    lowered = text.lower()
+    lowered = _despace(text.lower())
+    # "pass phrase" / "pass-phrase" / "pass_phrase" all mean passphrase.
+    lowered = re.sub(r"pass[\s\-_]+phrase", "passphrase", lowered)
     for pattern, severity, title, detail, points in _TEXT_RULES:
         if re.search(pattern, lowered):
             findings.append(_finding(severity, title, detail, points))
@@ -294,17 +474,31 @@ def check_link_or_message(text: str, sensitivity: str = "standard") -> dict:
         verdict = "DANGEROUS"
     elif score >= caution_at:
         verdict = "CAUTION"
-    else:
+    elif official_seen and not non_official_seen and score == 0:
         verdict = "SAFE"
+    else:
+        verdict = "UNKNOWN"
 
-    if verdict == "SAFE" and not findings:
+    if verdict == "UNKNOWN" and not findings:
         findings.append(_finding(
-            "good", "No red flags found",
-            "SoloShield found no known scam patterns in this text. That is "
-            "not a guarantee — still open Pi pages by typing minepi.com "
-            "yourself.", 0))
-    if verdict == "SAFE" and official_seen:
-        pass  # official-domain finding already explains why
+            "low", "No red flags found — still unverified",
+            "SoloShield found no known scam patterns in this text, but it "
+            "cannot verify the sender or the destination offline. That "
+            "is not a guarantee of safety.", 0))
+    if verdict == "UNKNOWN":
+        findings.append(_finding(
+            "low", "What SoloShield cannot check offline",
+            "It cannot see where a short link lands, who registered a "
+            "domain, whether a page changed after you copied the link, "
+            "or whether the sender's account was hijacked. Verify on "
+            "minepi.com, typed by hand.", 0))
+
+    labels = {
+        "SAFE": "SAFE — OFFICIAL PI DOMAIN",
+        "UNKNOWN": "NO RED FLAGS FOUND — UNKNOWN",
+        "CAUTION": "CAUTION",
+        "DANGEROUS": "DANGEROUS",
+    }
 
     if verdict == "DANGEROUS":
         next_steps = [
@@ -319,6 +513,13 @@ def check_link_or_message(text: str, sensitivity: str = "standard") -> dict:
             "Verify the claim on minepi.com, typed by hand in your browser.",
             "Ask the sender for the official announcement link.",
         ]
+    elif verdict == "UNKNOWN":
+        next_steps = [
+            "Treat the sender and destination as unverified.",
+            "Type minepi.com yourself instead of tapping the link.",
+            "Never enter your passphrase, password, or code anywhere "
+            "this message leads.",
+        ]
     else:
         next_steps = [
             "Still type minepi.com yourself instead of tapping links.",
@@ -329,25 +530,28 @@ def check_link_or_message(text: str, sensitivity: str = "standard") -> dict:
     findings.sort(key=lambda f: -f["points"])
     return {
         "verdict": verdict,
+        "verdict_label": labels[verdict],
         "score": score,
         "findings": findings,
         "next_steps": next_steps,
         "seed_warning": seed_warning,
+        **_rules(),
     }
 
 
 # --------------------------------------------------------------------------
-# 2. SoloHost package (docker-compose.yml) checker
+# 2. SoloHost package (docker-compose.yml) checker — fail closed
 # --------------------------------------------------------------------------
 
 _SENSITIVE_HOST_PATHS = (
     "/etc", "/root", "/home", "/var", "/usr", "/proc", "/sys", "/dev",
-    "/boot", "/bin", "/sbin", "/lib",
+    "/boot", "/bin", "/sbin", "/lib", "/",
 )
 
-_SECRET_ENV_RE = re.compile(
-    r"^\s*-?\s*([A-Za-z0-9_]*(?:PASSWORD|PASSWD|SECRET|TOKEN|API[_-]?KEY|"
-    r"PRIVATE[_-]?KEY|ACCESS[_-]?KEY)[A-Za-z0-9_]*)\s*[:=]\s*(\S.*)$",
+_SECRET_KEY = (r"[A-Za-z0-9_]*(?:PASSWORD|PASSWD|SECRET|TOKEN|"
+               r"API[_-]?KEY|PRIVATE[_-]?KEY|ACCESS[_-]?KEY)[A-Za-z0-9_]*")
+_SECRET_RE = re.compile(
+    r"[\"']?(" + _SECRET_KEY + r")[\"']?\s*[:=]\s*[\"']?([^\s,\"'}\]]+)",
     re.IGNORECASE)
 
 
@@ -355,9 +559,24 @@ def _line_no(text: str, index: int) -> int:
     return text.count("\n", 0, index) + 1
 
 
+def _is_sensitive_path(source: str) -> bool:
+    source = source.strip().strip("\"'")
+    if source in ("/", "~", "$HOME", "${HOME}"):
+        return True
+    return any(source == p or source.startswith(p + "/")
+               for p in _SENSITIVE_HOST_PATHS if p != "/")
+
+
 def check_package(compose_text: str) -> dict:
-    """Return a 0-100 risk score, grade, and findings for a compose file."""
-    text = compose_text or ""
+    """Return a 0-100 risk score, grade, and findings for a compose file.
+
+    Fail closed: YAML features SoloShield cannot expand (anchors, merge
+    keys, include, extends), long-syntax mounts/ports, root user,
+    env_file, and unverified publishers are all scored as risk. A score
+    of 0 is only possible for a verified-publisher image with a loopback
+    port, UI label, and no other findings.
+    """
+    text = _normalise(compose_text or "")
     findings: list[dict] = []
 
     def add(severity, title, detail, points):
@@ -365,12 +584,52 @@ def check_package(compose_text: str) -> dict:
 
     if not text.strip():
         return {"score": 0, "grade": "Nothing to check",
+                "seed_warning": False, **_rules(),
                 "findings": [_finding(
                     "medium", "Nothing to check yet",
                     "Paste a docker-compose.yml and SoloShield will score "
                     "its risk locally.", 0)]}
 
-    if re.search(r"^\s*privileged\s*:\s*true\b", text, re.M | re.I):
+    seed_warning = _seed_phrase_like(compose_text or "") or bool(
+        re.search(r"[:=]\s*(?:[a-z]{3,8}[ ,]+){11,}[a-z]{3,8}\b",
+                  _normalise(compose_text or "").lower()))
+    if seed_warning:
+        add("critical", "This looks like a seed phrase — stop",
+            "The pasted package contains what looks like a 12/24-word "
+            "recovery phrase. SoloShield did not store it. Clear the box "
+            "now and never put a passphrase in a compose file.", 100)
+
+    # --- YAML constructs that hide the effective config -----------------
+    if re.search(r"<<\s*:", text) or re.search(r"&[A-Za-z0-9_-]+\b", text) \
+            or re.search(r"\*[A-Za-z0-9_-]+\b", text):
+        add("high", "YAML anchor / merge key hides the real config",
+            "Anchors (&name), aliases (*name), and merge keys (<<:) can "
+            "smuggle settings like privileged: true past a text scan. "
+            "SoloShield cannot expand them offline, so it fails closed: "
+            "expand the YAML by hand and check the result.", 35)
+    if re.search(r"^\s*include\s*:", text, re.M | re.I):
+        add("high", "include: pulls in another compose file",
+            "Included files (local or remote URL) are not shown here, so "
+            "the real services are unknown. SoloShield fails closed on "
+            "config it cannot see.", 35)
+    if re.search(r"\bextends\s*:", text, re.I):
+        add("high", "extends: inherits unseen service config",
+            "The service inherits settings from a base definition that "
+            "may add privileged mode, mounts, or ports. SoloShield "
+            "cannot resolve it offline and fails closed.", 35)
+    if re.search(r"![A-Za-z][\w-]*\s", text):
+        add("medium", "Custom YAML tag present",
+            "Custom tags can change how values are interpreted. "
+            "SoloShield cannot verify tagged values and fails closed.",
+            15)
+    if re.search(r"\benv_file\s*:", text, re.I):
+        add("medium", "env_file loads unseen environment values",
+            "Secrets and settings come from a file that is not in this "
+            "package text, so SoloShield cannot audit them. Prefer the "
+            "SoloHost install form.", 15)
+
+    # --- Dangerous keys, block or flow style ----------------------------
+    if re.search(r"\bprivileged\s*:\s*[\"']?true\b", text, re.I):
         add("critical", "privileged: true",
             "Privileged mode removes container isolation and gives the app "
             "near-host-level access. SoloHost rejects this — do not install.",
@@ -394,7 +653,7 @@ def check_package(compose_text: str) -> dict:
             add("high", "cap_add present",
                 "Extra Linux capabilities widen what the app can do to your "
                 "system. SoloHost rejects cap_add.", 20)
-    if re.search(r"^\s*devices\s*:", text, re.M | re.I):
+    if re.search(r"\bdevices\s*:", text, re.I):
         add("high", "devices: passes hardware into the container",
             "Direct device access can expose disks, cameras, or USB "
             "hardware. SoloHost rejects devices.", 20)
@@ -402,32 +661,43 @@ def check_package(compose_text: str) -> dict:
         add("critical", "Mounts the Docker socket",
             "/var/run/docker.sock gives the app full control of Docker on "
             "your computer — effectively root. Never install this.", 40)
-    if re.search(r"^\s*(pid|ipc|uts|cgroup)\s*:\s*[\"']?host\b", text,
-                 re.M | re.I) or re.search(
+    if re.search(r"\b(pid|ipc|uts|cgroup)\s*:\s*[\"']?host\b", text,
+                 re.I) or re.search(
                      r"userns_mode\s*:\s*[\"']?host\b", text, re.I):
         add("high", "Shares a host namespace",
             "Host pid/ipc/uts/cgroup/user namespaces weaken isolation. "
             "SoloHost rejects them.", 25)
-    if re.search(r"^\s*security_opt\s*:", text, re.M | re.I):
+    if re.search(r"\bsecurity_opt\s*:", text, re.I):
         add("medium", "security_opt present",
             "SoloHost's validator rejects security_opt, so this package "
             "will not publish as-is.", 10)
-    if re.search(r"^\s*build\s*:", text, re.M | re.I):
+    if re.search(r"\bbuild\s*:", text, re.I):
         add("medium", "build: instead of a public image",
             "SoloHost only pulls published images; it never builds. A "
             "package with build: cannot be installed by other Pioneers.",
             15)
+    if re.search(r"\bvolumes_from\s*:", text, re.I):
+        add("high", "volumes_from mounts another container's volumes",
+            "The app inherits mounts SoloShield cannot see in this file. "
+            "Fail closed: check what it actually receives.", 25)
 
-    # Volume mounts: "- source:target" lines
+    user_match = re.search(
+        r"\buser\s*:\s*[\"']?(root|0(?::0)?)[\"']?\s*(?:#.*)?$",
+        text, re.M | re.I)
+    if user_match:
+        add("high", f"Runs as root (user: {user_match.group(1)})",
+            "The container explicitly runs as root, so a bug or malicious "
+            "image has full control inside the container and an easier "
+            "path out of it. Prefer a non-root user.", 25)
+
+    # --- Volume mounts: short syntax ------------------------------------
     for match in re.finditer(r"^\s*-\s*[\"']?([^\"'\s:]+):([^\"'\s]+)",
                              text, re.M):
         source = match.group(1)
         line = _line_no(text, match.start())
-        if source.startswith(("/", "~", ".")):
-            sensitive = any(
-                source == p or source.startswith(p + "/")
-                for p in _SENSITIVE_HOST_PATHS)
-            if sensitive:
+        if source.startswith(("/", "~", ".", "$")) or \
+                re.match(r"[A-Za-z]:[\\/]", source):
+            if _is_sensitive_path(source):
                 add("critical", f"Mounts sensitive host path (line {line})",
                     f"'{source}' exposes a sensitive part of your computer "
                     "to the app. SoloHost blocks bind mounts like this.",
@@ -438,63 +708,126 @@ def check_package(compose_text: str) -> dict:
                     "your computer. Prefer a named volume; SoloHost blocks "
                     "bind mounts.", 18)
 
-    # Published ports
-    loopback_port = False
+    # --- Volume mounts: long syntax -------------------------------------
     for match in re.finditer(
-            r"[\"']((?:\d{1,3}(?:\.\d{1,3}){3}:)?\d{2,5}:\d{2,5})[\"']",
-            text):
-        binding = match.group(1)
-        if binding.startswith("127.0.0.1:"):
-            loopback_port = True
-        elif binding.startswith("0.0.0.0:") or \
-                binding.count(":") == 1:
-            add("high", f"Port exposed beyond this computer: {binding}",
-                "Binding to 0.0.0.0 (or no address) makes the app reachable "
-                "from your whole network. SoloHost apps should bind "
-                "127.0.0.1 only.", 18)
+            r"type\s*:\s*[\"']?bind[\"']?\s*\n"
+            r"(?:[^\n]*\n){0,3}?\s*source\s*:\s*[\"']?([^\s\"'#]+)",
+            text, re.I):
+        source = match.group(1)
+        line = _line_no(text, match.start())
+        if _is_sensitive_path(source):
+            add("critical",
+                f"Long-syntax bind mount of sensitive path (line {line})",
+                f"'{source}' is bind-mounted into the app using long "
+                "syntax. Writing it the long way does not make it safer: "
+                "SoloHost blocks bind mounts like this.", 35)
+        else:
+            add("high", f"Long-syntax bind mount (line {line})",
+                f"'{source}' gives the app direct access to files on "
+                "your computer. Prefer a named volume; SoloHost blocks "
+                "bind mounts.", 20)
+    if re.search(r"type\s*:\s*[\"']?bind\b", text, re.I) and \
+            not any("bind mount" in f["title"].lower() for f in findings):
+        add("high", "Bind mount in long syntax",
+            "A type: bind volume is present but SoloShield could not "
+            "read its source, so it fails closed.", 20)
 
-    # Images
-    images = re.findall(r"^\s*image\s*:\s*[\"']?([^\s\"'#]+)", text,
-                        re.M | re.I)
+    # --- Published ports: short syntax (quoted or not) ------------------
+    loopback_port = False
+    port_patterns = (
+        r"[\"']((?:\d{1,3}(?:\.\d{1,3}){3}:)?\d{2,5}:\d{2,5})[\"']",
+        r"^\s*-\s*((?:\d{1,3}(?:\.\d{1,3}){3}:)?\d{2,5}:\d{2,5})\s*$",
+    )
+    seen_bindings: set[str] = set()
+    for pattern in port_patterns:
+        for match in re.finditer(pattern, text, re.M):
+            binding = match.group(1)
+            if binding in seen_bindings:
+                continue
+            seen_bindings.add(binding)
+            if binding.startswith("127.0.0.1:"):
+                loopback_port = True
+            elif binding.startswith("0.0.0.0:") or \
+                    binding.count(":") == 1:
+                add("high", f"Port exposed beyond this computer: {binding}",
+                    "Binding to 0.0.0.0 (or no address) makes the app "
+                    "reachable from your whole network. SoloHost apps "
+                    "should bind 127.0.0.1 only.", 18)
+
+    # --- Published ports: long syntax -----------------------------------
+    for match in re.finditer(
+            r"published\s*:\s*[\"']?(\d{2,5})", text, re.I):
+        window = text[max(0, match.start() - 200):match.end() + 200]
+        host_ip = re.search(r"host_ip\s*:\s*[\"']?([0-9.]+|::)",
+                            window, re.I)
+        if host_ip and host_ip.group(1) == "127.0.0.1":
+            loopback_port = True
+        else:
+            shown = host_ip.group(1) if host_ip else "no host_ip"
+            add("high",
+                "Long-syntax port exposed beyond this computer "
+                f"(published {match.group(1)}, {shown})",
+                "A published port without host_ip: 127.0.0.1 is reachable "
+                "from your whole network. SoloHost apps should bind "
+                "loopback only.", 20)
+
+    # --- Images ----------------------------------------------------------
+    images = re.findall(r"\bimage\s*:\s*[\"']?([^\s\"'#,}]+)", text, re.I)
     if not images:
         add("medium", "No image: found",
             "A SoloHost package must point at a published public image.", 12)
     for image in images:
-        if "@sha256:" in image:
-            add("good", f"Image pinned by digest: {image.split('@')[0]}",
-                "Digest pinning means the image cannot change under you.",
-                0)
-            continue
-        last = image.rsplit("/", 1)[-1]
-        if ":" not in last or last.endswith(":latest"):
-            add("medium", f"Image not pinned to a version: {image}",
+        image_clean = image.rstrip(",")
+        verified = any(image_clean == p or
+                       image_clean.startswith(p + ":") or
+                       image_clean.startswith(p + "@")
+                       for p in VERIFIED_IMAGE_PREFIXES)
+        digest_pinned = "@sha256:" in image_clean
+        if not verified:
+            add("medium",
+                f"Publisher not verified: {image_clean.split('@')[0]}",
+                "SoloShield cannot vouch for who publishes this image. "
+                + ("A digest pin only proves the image cannot change — "
+                   "it says nothing about whether the publisher is "
+                   "trustworthy. " if digest_pinned else "")
+                + "Check the publisher's repository and reputation "
+                  "before installing.", 12)
+        last = image_clean.rsplit("/", 1)[-1]
+        if not digest_pinned and (":" not in last or
+                                  last.endswith(":latest")):
+            add("medium", f"Image not pinned to a version: {image_clean}",
                 "':latest' or a missing tag can silently change the app "
                 "between installs. Pin an exact version tag.", 10)
-        first = image.split("/", 1)[0]
+        first = image_clean.split("/", 1)[0]
         if "." in first and first not in KNOWN_REGISTRIES:
             add("medium", f"Unfamiliar image registry: {first}",
                 "This image comes from a registry SoloShield does not "
                 "recognise. Confirm who publishes it before installing.",
                 10)
 
-    # Hardcoded secrets (values always redacted)
-    for line_text in text.splitlines():
-        secret = _SECRET_ENV_RE.match(line_text)
-        if secret:
-            value = secret.group(2).strip().strip("\"'")
-            if value and "${" not in value and \
-                    value.lower() not in ("true", "false", "null", "~"):
-                add("high",
-                    f"Hardcoded secret in the file: {secret.group(1)}",
-                    "A real-looking secret is written directly in the "
-                    "package (value hidden by SoloShield). Anyone with the "
-                    "file has the secret; use the install form instead.",
-                    25)
+    # --- Hardcoded secrets: list, dict, flow, quoted (values redacted) --
+    seen_secrets: set[str] = set()
+    for match in _SECRET_RE.finditer(text):
+        key, value = match.group(1), match.group(2).strip().strip("\"'")
+        if key.upper() in seen_secrets:
+            continue
+        if value and "${" not in value and \
+                value.lower() not in ("true", "false", "null", "~",
+                                      "changeme", "example"):
+            seen_secrets.add(key.upper())
+            add("high", f"Hardcoded secret in the file: {key}",
+                "A real-looking secret is written directly in the "
+                "package (value hidden by SoloShield). Anyone with the "
+                "file has the secret; use the install form instead.", 25)
 
     if re.search(r"\b(curl|wget)\b[^|\n]*\|\s*(sudo\s+)?(ba)?sh\b", text):
         add("critical", "Downloads and runs a script (curl | sh)",
             "The package pipes a remote script straight into a shell. That "
             "code can do anything and can change at any time.", 35)
+    if re.search(r"\b(nsenter|chroot|mount\s+--bind)\b", text):
+        add("critical", "Command reaches outside the container",
+            "nsenter/chroot/bind-mount commands are container-escape "
+            "tooling. Do not install this.", 35)
 
     if "pi.ui.primary" not in text:
         add("low", "No pi.ui.primary label",
@@ -504,7 +837,7 @@ def check_package(compose_text: str) -> dict:
         add("low", "No loopback port published",
             "SoloHost expects exactly one 127.0.0.1:HOST:CONTAINER port on "
             "the UI service so Pi Desktop can open it safely.", 8)
-    if re.search(r"^\s*container_name\s*:", text, re.M | re.I):
+    if re.search(r"\bcontainer_name\s*:", text, re.I):
         add("low", "container_name is set",
             "A fixed container name collides on reinstall. SoloHost "
             "packages should omit it.", 5)
@@ -517,14 +850,15 @@ def check_package(compose_text: str) -> dict:
     elif score >= 15:
         grade = "Moderate risk"
     elif score > 0:
-        grade = "Low risk"
+        grade = "Low risk — publisher or config not fully verified"
     else:
-        grade = "Looks clean"
+        grade = "No risky constructs found — publisher verified"
         findings.append(_finding(
             "good", "No risky constructs found",
-            "This package uses a pinned image, a loopback port, and no "
-            "privileged access, host mounts, or hardcoded secrets. Still "
-            "only install apps from publishers you trust.", 0))
+            "This package uses the verified SoloShield image, a loopback "
+            "port, and no privileged access, host mounts, or hardcoded "
+            "secrets.", 0))
 
     findings.sort(key=lambda f: -f["points"])
-    return {"score": score, "grade": grade, "findings": findings}
+    return {"score": score, "grade": grade, "findings": findings,
+            "seed_warning": seed_warning, **_rules()}

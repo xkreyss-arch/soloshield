@@ -1,10 +1,18 @@
 # Pi Next submission draft — SoloShield (SoloHost)
 
+> Superseded 25 Dec 2026 by SUBMISSION-FINAL.md (P0 fail-closed fix,
+> rules v2026.12.25-1, image 0.1.1). Kept for history.
+
 Deadline: 6 Jan 2027, 14:59 WIB (5 Jan 2027 23:59 PST).
-Status: MVP built and locally verified; Pi account created 24 Dec 2026.
-Not yet registered, published, or submitted — waiting on email
-verification, Pi Browser sign-in, and the SoloHost menu in Pi Desktop.
-See PUBLISH-CHECKLIST.md for the exact publish order.
+Status (24 Dec 2026): Pi account kreyssbel created, email verified,
+registered for Pi Next, SoloHost menu visible in Pi Desktop, public repo
+github.com/xkreyss-arch/soloshield and public image
+ghcr.io/xkreyss-arch/soloshield:0.1.0 (amd64+arm64) live, SoloShield
+listed in the SoloHost directory with App ID kreyssbel/soloshield.
+Install test on Naufal's PC is parked: Docker Desktop is not running
+there. Demo video recorded locally (soloshield-demo.mp4, 1:57, 1080p),
+not yet uploaded. Final submission not yet sent.
+See SUBMISSION-FINAL.md for the paste-ready form package.
 
 ## App name (English)
 
@@ -73,17 +81,23 @@ voiceover or captions.
 
 ## Submission checklist
 
-- [x] Pi account created by Naufal (24 Dec 2026); email verification +
-      Pi Browser sign-in still to confirm
-- [ ] Registered for Pi Next in Developer Web Console (Hackathon tab)
-- [ ] SoloHost menu visible in Pi Desktop on Naufal's computer
-- [ ] Public repo + GHCR image `ghcr.io/xkreyss-arch/soloshield:0.1.0`
-      published (multi-arch amd64/arm64), package made public
-- [ ] Package pasted into SoloHost, App ID captured
+- [x] Pi account kreyssbel created by Naufal (24 Dec 2026), email
+      verified, Pi Browser signed in
+- [x] Registered for Pi Next in Developer Web Console (Hackathon tab)
+- [x] SoloHost menu visible in Pi Desktop on Naufal's computer
+- [x] Public repo + GHCR image `ghcr.io/xkreyss-arch/soloshield:0.1.0`
+      published (multi-arch amd64/arm64), anonymous manifest HTTP 200
+- [x] Package published in SoloHost, App ID kreyssbel/soloshield,
+      listed in directory
 - [x] Logo (trademark-safe, no Pi logo): logo-512.png + logo-1024.png;
       preview images from real UI: preview-home.png,
       preview-dangerous.png, preview-package.png
-- [ ] Privacy policy hosted at a public URL (PRIVACY.md)
-- [ ] PiNet integration requirement verified in the submission form
-- [ ] Demo video recorded, public, ≤3 minutes
+- [x] Privacy policy public URL verified HTTP 200:
+      https://github.com/xkreyss-arch/soloshield/blob/main/PRIVACY.md
+- [ ] PiNet: official page says every app must integrate PiNet with
+      no explicit SoloHost exemption; how the form treats SoloHost
+      entries is still unverified (form is behind login)
+- [x] Demo video recorded from the real app: soloshield-demo.mp4
+      (1:57, 1080p, English voiceover + burned captions)
+- [ ] Demo video uploaded publicly (YouTube/other), link captured
 - [ ] Final submission in Developer Web Console with SoloHost App ID

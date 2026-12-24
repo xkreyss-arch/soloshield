@@ -16,7 +16,7 @@
     </svg>
     <div>
       <p class="brand-name">SoloShield</p>
-      <p class="brand-sub">Check before you tap.</p>
+      <p class="brand-sub">Pre-flight safety before you tap or install.</p>
     </div>
   </div>
   <p class="local-badge">100% local · nothing you paste leaves this computer</p>
@@ -24,8 +24,8 @@
 
 <main>
   <section class="hero">
-    <h1>Is this Pi link or message safe?</h1>
-    <p class="hero-sub">Paste it below. SoloShield checks it on your own machine and gives you a straight answer — no account, no upload, no tracking.</p>
+    <h1>Pre-flight safety before you tap or install.</h1>
+    <p class="hero-sub">SoloShield checks Pi links, messages, and SoloHost packages on your own computer, so you can judge before you trust — no account, no upload, no tracking.</p>
     <p class="never"><strong>Never paste your 24-word passphrase</strong> — not here, not anywhere. SoloShield will warn you if you do, and never stores what you paste.</p>
   </section>
 
@@ -46,6 +46,7 @@
       <button class="chip" data-example="fake-link">Fake Pi link</button>
       <button class="chip" data-example="passphrase-ask">Passphrase request</button>
       <button class="chip" data-example="official-link">Official Pi page</button>
+      <button class="chip" data-example="unknown-shortener">Unknown short link</button>
     </div>
     <div id="link-result" class="result" aria-live="polite"></div>
   </section>
@@ -60,7 +61,7 @@
     <p class="examples-label">Try an example:</p>
     <div class="examples">
       <button class="chip" data-example="dangerous-compose">Dangerous package</button>
-      <button class="chip" data-example="clean-compose">Clean package</button>
+      <button class="chip" data-example="clean-compose">Verified package</button>
     </div>
     <div id="package-result" class="result" aria-live="polite"></div>
   </section>
@@ -78,14 +79,24 @@
       </article>
       <article>
         <h3>Private by design</h3>
-        <p>Every check runs inside this app on your computer. No network calls, no analytics, no saved history — close the tab and the text is gone.</p>
+        <p>Every check runs inside this app on your computer. No network calls, no analytics. Recent verdicts (never the text you pasted) stay in this browser only, and you can clear them any time.</p>
       </article>
     </div>
+  </section>
+
+  <section class="history" id="history-section" hidden>
+    <div class="history-head">
+      <h2>Recent checks on this computer</h2>
+      <button id="history-clear" class="ghost small">Clear history</button>
+    </div>
+    <p class="history-note">Verdicts only — the text you pasted is never saved.</p>
+    <ul id="history-list" class="history-list"></ul>
   </section>
 </main>
 
 <footer>
-  <p>SoloShield is an independent community tool, not affiliated with Pi Network. A “safe” result means no known red flags were found — it is never a guarantee. When in doubt, type <strong>minepi.com</strong> yourself.</p>
+  <p>SoloShield is an independent community tool, not affiliated with Pi Network. Only verified official Pi domains can be SAFE; everything else is UNKNOWN at best — no red flags is never a guarantee. When in doubt, type <strong>minepi.com</strong> yourself.</p>
+  <p class="rules-line">Detection rules <strong>v2026.12.25-1</strong> · 25 December 2026 · benchmark published in the project repository.</p>
 </footer>
 
 <script src="/app.js"></script>

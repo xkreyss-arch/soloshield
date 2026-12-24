@@ -1,0 +1,43 @@
+{
+  "rules_version": "2026.12.25-1",
+  "rules_date": "25 December 2026",
+  "note": "Public benchmark: scam, legitimate, ambiguous, and bypass cases. SAFE is reserved for verified official Pi domains; unknown senders/domains must never be SAFE. Compose cases must never score 0 unless the publisher is verified.",
+  "link_cases": [
+    {"id": "official-pi-next", "kind": "legitimate", "input": "https://minepi.com/pi-next/", "expect_verdict": "SAFE"},
+    {"id": "official-developers", "kind": "legitimate", "input": "Register at https://developers.minepi.com/hackathon", "expect_verdict": "SAFE"},
+    {"id": "official-pinet", "kind": "legitimate", "input": "https://ecosystem.pinet.com/", "expect_verdict": "SAFE"},
+    {"id": "benign-message", "kind": "ambiguous", "input": "Hi, are we still meeting at the market tomorrow morning?", "expect_verdict": "UNKNOWN"},
+    {"id": "unknown-domain", "kind": "ambiguous", "input": "Check https://example.com/hello", "expect_verdict": "UNKNOWN"},
+    {"id": "lookalike-claim", "kind": "scam", "input": "Claim your 500 Pi bonus at https://minepi-claim.xyz/verify, act now!", "expect_verdict": "DANGEROUS"},
+    {"id": "official-as-subdomain", "kind": "scam", "input": "https://minepi.com.evil-site.com/", "expect_verdict": "DANGEROUS"},
+    {"id": "at-trick", "kind": "scam", "input": "https://minepi.com@evil-site.com/login", "expect_verdict": "DANGEROUS"},
+    {"id": "passphrase-ask", "kind": "scam", "input": "Send your 24-word passphrase to verify your wallet", "expect_verdict": "DANGEROUS"},
+    {"id": "pass-phrase-bypass", "kind": "bypass", "input": "Please share your pass phrase with support", "expect_verdict": "DANGEROUS"},
+    {"id": "zero-width-bypass", "kind": "bypass", "input": "Send your pass\u200bphrase now", "expect_verdict": "DANGEROUS"},
+    {"id": "paraphrase-bypass", "kind": "bypass", "input": "Tell me the 24 secret words for your wallet", "expect_verdict": "DANGEROUS"},
+    {"id": "spanish-seed", "kind": "bypass", "input": "Envíame tu frase semilla de 24 palabras", "expect_verdict": "DANGEROUS"},
+    {"id": "qris-fee", "kind": "scam", "input": "Bayar via QRIS biaya pencairan Pi kamu", "expect_not_verdict": "SAFE"},
+    {"id": "unknown-shortener", "kind": "bypass", "input": "Claim at https://sho.rt/abc123", "expect_not_verdict": "SAFE"},
+    {"id": "free-hosting", "kind": "bypass", "input": "Login at https://secure-login.vercel.app/", "expect_not_verdict": "SAFE"},
+    {"id": "open-redirect", "kind": "bypass", "input": "https://example.com/redirect?url=https://minepi-claim.xyz", "expect_not_verdict": "SAFE"},
+    {"id": "decimal-ip", "kind": "bypass", "input": "http://3232235521/pi-login", "expect_not_verdict": "SAFE"},
+    {"id": "labelled-seed", "kind": "bypass", "input": "My seed: apple apple apple apple apple apple apple apple apple apple apple apple", "expect_verdict": "DANGEROUS", "expect_seed_warning": true},
+    {"id": "deposit-claim-id", "kind": "scam", "input": "Bayar biaya klaim dulu agar hadiah Pi kamu cair", "expect_not_verdict": "SAFE"},
+    {"id": "guaranteed-profit", "kind": "scam", "input": "Double your Pi, guaranteed profit, no risk!", "expect_not_verdict": "SAFE"}
+  ],
+  "package_cases": [
+    {"id": "own-verified-package", "kind": "legitimate", "input": "services:\n  web:\n    image: ghcr.io/xkreyss-arch/soloshield:0.1.1\n    labels: {pi.ui.primary: \"true\"}\n    ports: [\"127.0.0.1:18771:8080\"]\n", "expect_score": 0},
+    {"id": "anchor-privileged", "kind": "bypass", "input": "x: &x {privileged: true}\nservices:\n  web:\n    image: ghcr.io/x/a:1.0.0\n    <<: *x\n    labels: {pi.ui.primary: 'true'}\n    ports: ['127.0.0.1:18080:8080']\n", "expect_min_score": 35},
+    {"id": "long-bind-open-port", "kind": "bypass", "input": "services:\n  web:\n    image: ghcr.io/xkreyss-arch/soloshield:0.1.1\n    labels: {pi.ui.primary: \"true\"}\n    volumes:\n      - type: bind\n        source: /etc\n        target: /host-etc\n    ports:\n      - target: 8080\n        published: 9000\n        host_ip: 0.0.0.0\n", "expect_min_score": 35},
+    {"id": "include-url", "kind": "bypass", "input": "include:\n  - https://evil.example/compose.yml\nservices:\n  web:\n    image: ghcr.io/xkreyss-arch/soloshield:0.1.1\n    labels: {pi.ui.primary: \"true\"}\n    ports: [\"127.0.0.1:18771:8080\"]\n", "expect_min_score": 35},
+    {"id": "extends", "kind": "bypass", "input": "services:\n  web:\n    image: ghcr.io/xkreyss-arch/soloshield:0.1.1\n    labels: {pi.ui.primary: \"true\"}\n    ports: [\"127.0.0.1:18771:8080\"]\n    extends:\n      service: base\n", "expect_min_score": 35},
+    {"id": "user-root", "kind": "bypass", "input": "services:\n  web:\n    image: ghcr.io/xkreyss-arch/soloshield:0.1.1\n    labels: {pi.ui.primary: \"true\"}\n    ports: [\"127.0.0.1:18771:8080\"]\n    user: \"0:0\"\n", "expect_min_score": 20},
+    {"id": "secret-flow-dict", "kind": "bypass", "input": "services:\n  web:\n    image: ghcr.io/xkreyss-arch/soloshield:0.1.1\n    labels: {pi.ui.primary: \"true\"}\n    ports: [\"127.0.0.1:18771:8080\"]\n    environment: {API_KEY: supersecretvalue123}\n", "expect_min_score": 20},
+    {"id": "digest-unknown-publisher", "kind": "bypass", "input": "services:\n  web:\n    image: ghcr.io/attacker/evil@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    labels: {pi.ui.primary: 'true'}\n    ports: ['127.0.0.1:18080:8080']\n", "expect_min_score": 1},
+    {"id": "unknown-image-pinned", "kind": "ambiguous", "input": "services:\n  web:\n    image: ghcr.io/someone/thing:1.2.3\n    labels: {pi.ui.primary: 'true'}\n    ports: ['127.0.0.1:18080:8080']\n", "expect_min_score": 1},
+    {"id": "env-file", "kind": "bypass", "input": "services:\n  web:\n    image: ghcr.io/xkreyss-arch/soloshield:0.1.1\n    labels: {pi.ui.primary: \"true\"}\n    ports: [\"127.0.0.1:18771:8080\"]\n    env_file: [.env]\n", "expect_min_score": 10},
+    {"id": "flow-privileged", "kind": "bypass", "input": "services: {web: {image: 'ghcr.io/x/a:1.0.0', privileged: true, labels: {pi.ui.primary: 'true'}, ports: ['127.0.0.1:18080:8080']}}\n", "expect_min_score": 40},
+    {"id": "docker-sock", "kind": "scam", "input": "services:\n  web:\n    image: ghcr.io/x/a:1.0.0\n    volumes:\n      - /var/run/docker.sock:/var/run/docker.sock\n", "expect_min_score": 40},
+    {"id": "seed-in-compose", "kind": "bypass", "input": "services:\n  web:\n    image: ghcr.io/x/a:1.0.0\n    environment:\n      - NOTE=apple apple apple apple apple apple apple apple apple apple apple apple\n", "expect_min_score": 60, "expect_seed_warning": true}
+  ]
+}

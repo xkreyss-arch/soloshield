@@ -1,6 +1,6 @@
 # SoloShield Privacy Policy
 
-Last updated: 24 December 2026
+Last updated: 25 December 2026
 
 SoloShield is a local-first safety checker. It runs entirely on your
 own computer (for example through SoloHost on Pi Desktop) and is
@@ -13,7 +13,10 @@ Nothing. SoloShield has:
 - No user accounts and no sign-in
 - No analytics, trackers, cookies, or advertising
 - No outbound network calls of any kind
-- No database and no saved history
+- No database. Recent check verdicts (verdict, score, and time only —
+  never the text you pasted) are kept in your own browser's local
+  storage so you can see and forward them; clear them any time with
+  the "Clear history" button. They never leave your computer.
 
 ## How your input is handled
 

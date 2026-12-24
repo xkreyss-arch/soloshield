@@ -42,7 +42,7 @@ _SECURITY_HEADERS = {
 
 
 class SoloShieldHandler(BaseHTTPRequestHandler):
-    server_version = "SoloShield/0.1.0"
+    server_version = "SoloShield/0.1.1"
     protocol_version = "HTTP/1.1"
 
     def log_message(self, format: str, *args) -> None:  # noqa: A002
