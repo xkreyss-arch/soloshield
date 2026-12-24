@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SoloShield — check before you tap</title>
+<meta name="description" content="A 100% local safety checker for Pi Pioneers: paste a suspicious link, message, or SoloHost package and get a clear verdict. Nothing leaves your computer.">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <svg class="shield" viewBox="0 0 48 48" aria-hidden="true" focusable="false">
+      <path d="M24 3 40 9v13c0 10.5-6.8 18.4-16 23C14.8 40.4 8 32.5 8 22V9Z" fill="#5b3df0"/>
+      <path d="m16.5 24.5 5.2 5.2L32 19.4" fill="none" stroke="#fff" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+    <div>
+      <p class="brand-name">SoloShield</p>
+      <p class="brand-sub">Check before you tap.</p>
+    </div>
+  </div>
+  <p class="local-badge">100% local · nothing you paste leaves this computer</p>
+</header>
+
+<main>
+  <section class="hero">
+    <h1>Is this Pi link or message safe?</h1>
+    <p class="hero-sub">Paste it below. SoloShield checks it on your own machine and gives you a straight answer — no account, no upload, no tracking.</p>
+    <p class="never"><strong>Never paste your 24-word passphrase</strong> — not here, not anywhere. SoloShield will warn you if you do, and never stores what you paste.</p>
+  </section>
+
+  <div class="tabs" role="tablist" aria-label="What do you want to check?">
+    <button id="tab-link" class="tab is-active" role="tab" aria-selected="true" aria-controls="panel-link">Link or message</button>
+    <button id="tab-package" class="tab" role="tab" aria-selected="false" aria-controls="panel-package">SoloHost package</button>
+  </div>
+
+  <section id="panel-link" role="tabpanel" aria-labelledby="tab-link">
+    <label class="field-label" for="link-input">Paste the suspicious link or message</label>
+    <textarea id="link-input" rows="5" spellcheck="false" placeholder="e.g. Claim your Pi bonus at minepi-claim.xyz — send your passphrase to verify"></textarea>
+    <div class="row">
+      <button id="link-check" class="primary">Check it</button>
+      <button id="link-clear" class="ghost">Clear</button>
+    </div>
+    <p class="examples-label">Try an example:</p>
+    <div class="examples">
+      <button class="chip" data-example="fake-link">Fake Pi link</button>
+      <button class="chip" data-example="passphrase-ask">Passphrase request</button>
+      <button class="chip" data-example="official-link">Official Pi page</button>
+    </div>
+    <div id="link-result" class="result" aria-live="polite"></div>
+  </section>
+
+  <section id="panel-package" role="tabpanel" aria-labelledby="tab-package" hidden>
+    <label class="field-label" for="package-input">Paste the app's docker-compose.yml before you install it</label>
+    <textarea id="package-input" rows="10" spellcheck="false" class="mono" placeholder="services:&#10;  web:&#10;    image: ghcr.io/example/app:1.0.0"></textarea>
+    <div class="row">
+      <button id="package-check" class="primary">Score the risk</button>
+      <button id="package-clear" class="ghost">Clear</button>
+    </div>
+    <p class="examples-label">Try an example:</p>
+    <div class="examples">
+      <button class="chip" data-example="dangerous-compose">Dangerous package</button>
+      <button class="chip" data-example="clean-compose">Clean package</button>
+    </div>
+    <div id="package-result" class="result" aria-live="polite"></div>
+  </section>
+
+  <section class="how">
+    <h2>How SoloShield protects you</h2>
+    <div class="how-grid">
+      <article>
+        <h3>Spot the fake Pi</h3>
+        <p>Lookalike domains, hidden redirects, shortened links, and messages that ask for your passphrase, codes, or a “claim fee” are flagged with the exact reason.</p>
+      </article>
+      <article>
+        <h3>Judge a SoloHost app first</h3>
+        <p>SoloHost is permissionless, so anyone can publish. SoloShield scores a package for privileged mode, host mounts, exposed ports, and hardcoded secrets before you install.</p>
+      </article>
+      <article>
+        <h3>Private by design</h3>
+        <p>Every check runs inside this app on your computer. No network calls, no analytics, no saved history — close the tab and the text is gone.</p>
+      </article>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <p>SoloShield is an independent community tool, not affiliated with Pi Network. A “safe” result means no known red flags were found — it is never a guarantee. When in doubt, type <strong>minepi.com</strong> yourself.</p>
+</footer>
+
+<script src="/app.js"></script>
+</body>
+</html>
